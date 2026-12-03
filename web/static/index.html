@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>城中村出口排队调度 · 实时监控</title>
+<style>
+  :root {
+    --bg:#0f141b; --panel:#171f2a; --line:#243142; --txt:#dbe4ee; --dim:#8497ab;
+    --accent:#3fb6ff; --good:#3fd07e; --warn:#ffb648; --bad:#ff6b6b; --purple:#b18cff;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+    font:13px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px;
+    background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; font-weight:600; }
+  .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  button, select { background:#212d3c; color:var(--txt); border:1px solid var(--line);
+    border-radius:6px; padding:6px 12px; cursor:pointer; font-size:13px; }
+  button:hover { border-color:var(--accent); }
+  button.active { background:var(--accent); color:#06121d; border-color:var(--accent); font-weight:600; }
+  .mode-badge { padding:4px 10px; border-radius:20px; font-weight:600; }
+  .mode-SMART { background:rgba(63,176,255,.18); color:var(--accent); }
+  .mode-FIFO { background:rgba(255,107,107,.18); color:var(--bad); }
+  main { padding:16px 20px; display:grid; gap:14px;
+    grid-template-columns:repeat(12,1fr); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card h2 { margin:0 0 10px; font-size:13px; color:var(--dim); font-weight:600;
+    text-transform:uppercase; letter-spacing:.5px; }
+  .span4 { grid-column:span 4; } .span6 { grid-column:span 6; }
+  .span8 { grid-column:span 8; } .span12 { grid-column:span 12; }
+  .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+  .kpi { background:#13202e; border-radius:8px; padding:10px 12px; }
+  .kpi .v { font-size:20px; font-weight:700; }
+  .kpi .l { color:var(--dim); font-size:11px; margin-top:2px; }
+  .v.good { color:var(--good); } .v.warn { color:var(--warn); }
+  .v.bad { color:var(--bad); } .v.accent { color:var(--accent); } .v.purple { color:var(--purple); }
+  canvas { width:100%; display:block; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th,td { text-align:right; padding:5px 8px; border-bottom:1px solid var(--line); }
+  th:first-child,td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  .scroll { max-height:280px; overflow:auto; }
+  .tag { padding:1px 7px; border-radius:10px; font-size:11px; }
+  .tag.bulk { background:rgba(255,182,72,.15); color:var(--warn); }
+  .tag.game { background:rgba(63,208,126,.15); color:var(--good); }
+  .tag.video { background:rgba(177,140,255,.15); color:var(--purple); }
+  .tag.web { background:rgba(63,176,255,.15); color:var(--accent); }
+  .bar { height:6px; border-radius:3px; background:#213042; overflow:hidden; }
+  .bar > i { display:block; height:100%; background:var(--accent); }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .legend { display:flex; gap:14px; font-size:11px; color:var(--dim); margin-top:6px; flex-wrap:wrap; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:4px; }
+  .muted { color:var(--dim); }
+  #conn { margin-left:auto; font-size:12px; color:var(--dim); }
+  #conn.ok { color:var(--good); } #conn.err { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>出口路由器排队调度 · 晚高峰实时监控</h1>
+  <div class="controls">
+    <span class="mode-badge mode-SMART" id="modeBadge">SMART</span>
+    <button id="btnSmart" class="active">智能调度 (DRR+CoDel+ACK过滤)</button>
+    <button id="btnFifo">FIFO 对比</button>
+    <button id="btnPause">⏸ 暂停</button>
+    <select id="speed">
+      <option value="50">0.25× 速度</option>
+      <option value="100">0.5×</option>
+      <option value="200" selected>1× (200ms/帧)</option>
+      <option value="500">2.5×</option>
+      <option value="1000">5×</option>
+    </select>
+  </div>
+  <span id="conn">连接中…</span>
+</header>
+
+<main>
+  <section class="card span12">
+    <h2>关键指标</h2>
+    <div class="kpis">
+      <div class="kpi"><div class="v accent" id="kTime">—</div><div class="l">虚拟时间</div></div>
+      <div class="kpi"><div class="v" id="kUpRate">—</div><div class="l">上行速率 / 上联带宽</div></div>
+      <div class="kpi"><div class="v" id="kDnRate">—</div><div class="l">下行速率 / 下联带宽</div></div>
+      <div class="kpi"><div class="v" id="kQ">—</div><div class="l">出口队列 (包 / KB)</div></div>
+      <div class="kpi"><div class="v bad" id="kDrop">—</div><div class="l">丢包计数</div></div>
+      <div class="kpi"><div class="v warn" id="kMark">—</div><div class="l">ECN 拥塞标记</div></div>
+      <div class="kpi"><div class="v good" id="kAck">—</div><div class="l">ACK 过滤 / 节省 KB</div></div>
+      <div class="kpi"><div class="v purple" id="kGap">—</div><div class="l">格子封装估算偏差 %</div></div>
+    </div>
+  </section>
+
+  <section class="card span8">
+    <h2>上联线路吞吐与利用率（含带宽时变）</h2>
+    <canvas id="cThroughput" height="220"></canvas>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--accent)"></i>上行实测</span>
+      <span><i class="dot" style="background:var(--good)"></i>下行实测</span>
+      <span><i class="dot" style="background:var(--warn)"></i>上联可用带宽</span>
+    </div>
+  </section>
+
+  <section class="card span4">
+    <h2>队列排队时延分布</h2>
+    <canvas id="cHist" height="220"></canvas>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--accent)"></i>上行出口排队</span>
+      <span><i class="dot" style="background:var(--purple)"></i>下行运营商/本地队列</span>
+    </div>
+  </section>
+
+  <section class="card span6">
+    <h2>每户实时吞吐（bit/s，按当前帧排序前 24）</h2>
+    <div class="scroll">
+      <table id="tHouses"><thead><tr>
+        <th>住户</th><th>上行</th><th>下行</th><th>合计占比</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section class="card span6">
+    <h2>流级别排队时延（P50 / P90 / P99，毫秒）</h2>
+    <div class="scroll">
+      <table id="tFlows"><thead><tr>
+        <th>流</th><th>类型</th><th>方向</th><th>P50</th><th>P90</th><th>P99</th>
+        <th>丢</th><th>标</th><th>ACK省</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section class="card span6">
+    <h2>线路占用估算：格子化 vs 仅按包长</h2>
+    <div class="two">
+      <div class="kpi"><div class="v accent" id="kWire">—</div><div class="l">实际格子线路字节</div></div>
+      <div class="kpi"><div class="v" id="kNaive">—</div><div class="l">朴素包长估算字节</div></div>
+    </div>
+    <canvas id="cEst" height="160" style="margin-top:12px"></canvas>
+    <p class="muted" style="margin:8px 0 0">每个包加 16 字节封装头并补齐到 256 字节整数格；偏差即填充与封装造成的额外线路时间。</p>
+  </section>
+
+  <section class="card span6">
+    <h2>公平性、流表挤占与下行控制</h2>
+    <div class="kpis" style="grid-template-columns:repeat(2,1fr)">
+      <div class="kpi"><div class="v good" id="kJain">—</div><div class="l">Jain 户间公平指数</div></div>
+      <div class="kpi"><div class="v warn" id="kRatio">—</div><div class="l">最大/最小户吞吐比</div></div>
+      <div class="kpi"><div class="v purple" id="kOverflow">—</div><div class="l">流表溢出流（当前/峰值）</div></div>
+      <div class="kpi"><div class="v bad" id="kMaxQ">—</div><div class="l">降速后最大排队 (ms)</div></div>
+      <div class="kpi"><div class="v warn" id="kDLCut">—</div><div class="l">下行控窗次数</div></div>
+      <div class="kpi"><div class="v" id="kDLCost">—</div><div class="l">下行让渡带宽 MB</div></div>
+    </div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
